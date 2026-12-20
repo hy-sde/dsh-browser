@@ -566,7 +566,7 @@ export class BrowserService extends Service {
         this.tabs.delete(tabName)
       }
       if (opts.kill && entry) {
-        await this.#closeAndRelease(entry)
+        await this._closeAndRelease(entry)
         this.browsers.delete(this.browserKeyFor(opts.kind, opts.cwd))
       }
       return
@@ -576,13 +576,13 @@ export class BrowserService extends Service {
     void tab.page.close().catch(() => {})
     this.tabs.delete(name)
     if (opts.kill && entry) {
-      void this.#closeAndRelease(entry)
+      void this._closeAndRelease(entry)
       this.browsers.delete(this.browserKeyFor(opts.kind, opts.cwd))
     }
   }
 
   /** Close a browser: for launch-kind, kill the real OS process; otherwise close the connection. */
-  async #closeBrowser(entry: BrowserEntry): Promise<void> {
+  private async _closeBrowser(entry: BrowserEntry): Promise<void> {
     if (entry.server) {
       // Server.close terminates the launched Chromium process — a definitive
       // kill even if the page layer wedged. The connected Browser's own close
@@ -597,7 +597,7 @@ export class BrowserService extends Service {
   }
 
   /** Drop a closed browser from the orphan registry (we closed it ourselves, so it is not an orphan). */
-  #releaseBrowser(entry: BrowserEntry): void {
+  private _releaseBrowser(entry: BrowserEntry): void {
     if (entry.pid !== undefined) {
       void forgetOwnedBrowser(entry.pid).catch(() => {})
     }
@@ -610,9 +610,9 @@ export class BrowserService extends Service {
    * boot's reap has on the orphan (oh-my-pi f2e742011d/e5d1fac2a3: forget
    * only on a confirmed stop, never on a requested one).
    */
-  async #closeAndRelease(entry: BrowserEntry): Promise<void> {
-    await this.#closeBrowser(entry)
-    if (mayForgetClosedBrowser(entry.pid)) this.#releaseBrowser(entry)
+  private async _closeAndRelease(entry: BrowserEntry): Promise<void> {
+    await this._closeBrowser(entry)
+    if (mayForgetClosedBrowser(entry.pid)) this._releaseBrowser(entry)
   }
 
   /**
@@ -672,7 +672,7 @@ export class BrowserService extends Service {
     for (const entry of this.browsers.values()) {
       // We own these closes, so their records would be forgotten — but only
       // once each close confirms; a failed close must stay reapable.
-      void this.#closeAndRelease(entry)
+      void this._closeAndRelease(entry)
     }
     this.browsers.clear()
     this.tabs.clear()

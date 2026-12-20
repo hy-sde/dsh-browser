@@ -24,8 +24,8 @@
  * - real child session ids (OOPIFs, workers) — created by Chrome under the
  *   shared root session and passed through verbatim
  */
-import type { ExtToRelayMessage, RelayRpcRequest, RelayToExtMessage, TabSnapshot } from './protocol'
-import { DSH_RELAY_PROTOCOL } from './protocol'
+import type { ExtToRelayMessage, RelayRpcRequest, RelayToExtMessage, TabSnapshot } from './protocol.ts'
+import { DSH_RELAY_PROTOCOL } from './protocol.ts'
 
 /** Transport-agnostic websocket surface the bridge writes to. */
 export interface RelaySocket {

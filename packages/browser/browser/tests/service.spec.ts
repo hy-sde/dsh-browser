@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type {} from '../src/index.ts'
 import { BrowserService, isNavigationContextLossError, mayForgetClosedBrowser, retryOnceOnNavigationContextLoss, type BrowserKind } from '../src/service.ts'
 import { patchrightBrowserPid } from '../src/patchright.ts'
 import { forgetOwnedBrowser, recordOwnedBrowser, resetOrphanRegistryForTest } from '../src/orphan-registry.ts'
@@ -105,11 +106,11 @@ skip('ctx.browser over a real Chrome', { timeout: 20000 }, () => {
     await expect(service.observe('second', { kind: launchKind, cwd: dir })).resolves.toBeDefined()
   })
 
-  it('kills spawned browsers on close kill=true', async () => {
-    await service.open('tmp', DATA_URL, { kind: launchKind, cwd: dir })
-    const countBefore = service.browserCount
-    await service.close('tmp', { kind: launchKind, cwd: dir, kill: true })
-    expect(service.browserCount).toBeLessThan(countBefore)
+  it('kills spawned browsers on close kill=true through the Cordis service proxy', async () => {
+    await ctx.browser.open('tmp', DATA_URL, { kind: launchKind, cwd: dir })
+    const countBefore = ctx.browser.browserCount
+    await ctx.browser.close('tmp', { kind: launchKind, cwd: dir, kill: true })
+    expect(ctx.browser.browserCount).toBeLessThan(countBefore)
   })
 
   it('applies the spoofed UA and client hints to pages and workers without headless tells', async () => {
