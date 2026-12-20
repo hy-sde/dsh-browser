@@ -54,11 +54,11 @@ export interface BrowserConfig {
   headless?: boolean
   /** Default viewport for launched browsers. */
   viewport?: {
-    /** Viewport width in CSS pixels (default 1280). */
+    /** Viewport width in CSS pixels (default 1365). */
     width: number
-    /** Viewport height in CSS pixels (default 720). */
+    /** Viewport height in CSS pixels (default 768). */
     height: number
-    /** Device scale factor — values above 1 simulate high-DPI displays (default 1). */
+    /** Device scale factor — values above 1 simulate high-DPI displays (default 1.25). */
     deviceScaleFactor?: number
   }
   /** Relay endpoint (default `http://127.0.0.1:9224`). */

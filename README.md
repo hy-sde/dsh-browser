@@ -72,6 +72,12 @@ dsh --version
   snapshot with actionable `[ref=eN]` ids, rendered by the vendored ARIA
   bundle in the page (same technique as omp). `click`/`type` address elements
   by ARIA ref or CSS selector.
+- **Management UI** — `@hy-sde-org/dsh-browser` ships a web Settings page
+  (Settings → Browser, backed by the Host config form for the `browser` row)
+  to edit the live service configuration: browser executable, headless/patch
+  backends, patchright proxy/channel, viewport, relay URL/token, and
+  navigation timeout. Saves apply live; backend, viewport, or relay changes
+  close active browser connections/tabs so the next open uses the new setup.
 
 Tabs are namespaced per session id, so concurrent sessions never steer each
 other's tabs on the shared host browser.

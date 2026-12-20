@@ -10,6 +10,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./client": "./dist/client.js",
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
@@ -43,8 +44,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "clean": "rm -rf dist",
-    "build": "tsc -p tsconfig.build.json && cp -r src/assets dist/assets",
+    "clean": "rm -rf dist coverage",
+    "build": "pnpm run build:host && pnpm run build:client",
+    "build:host": "tsc -p tsconfig.build.json && cp -r src/assets dist/assets",
+    "build:client": "tsdown",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "prepack": "pnpm run clean && pnpm run build"
@@ -64,12 +67,20 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   },
   "dependencies": {
     "playwright-core": "^1.61.1",
     "ws": "^8.21.0",
-    "@deepseek-ai/cordis": "~4.2.0"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/schemastery": "~3.20.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
@@ -77,10 +88,16 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "^1.2.1",
     "@types/node": "^24.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
     "@types/ws": "^8.5.0",
     "playwright-core": "^1.61.1",
     "patchright": "^1.64.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsdown": "^0.22.14",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7",
     "ws": "^8.21.0"

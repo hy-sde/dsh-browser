@@ -36,7 +36,7 @@ import {
   type UserAgentOverride,
 } from './stealth.ts'
 import { startRelayServer, type RelayServer } from './relay/server.ts'
-import { resolveRelayKind } from './relay/kind.ts'
+import { DEFAULT_RELAY_URL, resolveRelayKind } from './relay/kind.ts'
 import { waitForRelayReady } from './relay/probe.ts'
 import { launchPatchrightBrowser, patchrightBrowserPid } from './patchright.ts'
 import type { BrowserConfig, BrowserKind, PageObservation, ScreenshotResult } from './types.ts'
@@ -86,6 +86,51 @@ interface TabEntry {
 
 const DEFAULT_TIMEOUT_MS = 30_000
 
+/** Default navigation timeout (ms) for the browser service. */
+export { DEFAULT_TIMEOUT_MS }
+
+/** Fully resolved browser service configuration used by the service internals. */
+export interface NormalizedBrowserConfig {
+  browserPath?: string
+  usePatch: boolean
+  patchOptions: { proxy?: string; channel?: string }
+  headless: boolean
+  viewport: { width: number; height: number; deviceScaleFactor: number }
+  relayUrl: string
+  relayToken?: string
+  timeoutMs: number
+}
+
+/**
+ * Resolve optional config into the concrete values the browser service uses.
+ * Empty strings from the settings form mean "unset" for optional paths,
+ * proxy/channel, and the relay token.
+ */
+export function normalizeBrowserConfig(config: BrowserConfig = {}): NormalizedBrowserConfig {
+  const browserPath = config.browserPath?.trim()
+  const proxy = config.patchOptions?.proxy?.trim()
+  const channel = config.patchOptions?.channel?.trim()
+  const relayToken = config.relayToken?.length ? config.relayToken : undefined
+  const viewport = config.viewport
+  return {
+    ...(browserPath ? { browserPath } : {}),
+    usePatch: config.usePatch ?? false,
+    patchOptions: {
+      ...(proxy ? { proxy } : {}),
+      ...(channel ? { channel } : {}),
+    },
+    headless: config.headless ?? true,
+    viewport: {
+      width: viewport?.width ?? DEFAULT_VIEWPORT.width,
+      height: viewport?.height ?? DEFAULT_VIEWPORT.height,
+      deviceScaleFactor: viewport?.deviceScaleFactor ?? DEFAULT_VIEWPORT.deviceScaleFactor,
+    },
+    relayUrl: (config.relayUrl?.trim() || DEFAULT_RELAY_URL).replace(/\/+$/, ''),
+    ...(relayToken ? { relayToken } : {}),
+    timeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  }
+}
+
 /** Playwright's bundled Chromium path, or undefined when it cannot be resolved. */
 function chromiumExecutablePath(): string | undefined {
   try {
@@ -113,14 +158,14 @@ const NAVIGATION_CONTEXT_LOSS_RE = /Execution context was destroyed|Cannot find 
 
 /** One browser connection per (cwd + kind), one tab per name. */
 export class BrowserService extends Service {
-  private readonly browserPath: string | undefined
-  private readonly usePatch: boolean
-  private readonly patchOptions: { proxy?: string; channel?: string }
-  private readonly headless: boolean
-  private readonly viewport: { width: number; height: number; deviceScaleFactor?: number }
-  private readonly relayUrl: string
-  private readonly relayToken: string | undefined
-  private readonly timeoutMs: number
+  private browserPath: string | undefined
+  private usePatch: boolean
+  private patchOptions: { proxy?: string; channel?: string }
+  private headless: boolean
+  private viewport: { width: number; height: number; deviceScaleFactor?: number }
+  private relayUrl: string
+  private relayToken: string | undefined
+  private timeoutMs: number
   private readonly browsers = new Map<string, BrowserEntry>()
   private readonly tabs = new Map<string, TabEntry>()
   private relay: RelayServer | undefined
@@ -130,19 +175,52 @@ export class BrowserService extends Service {
     config: BrowserConfig = {},
   ) {
     super(ctx, 'browser')
-    this.browserPath = config.browserPath
-    this.usePatch = config.usePatch ?? false
-    this.patchOptions = config.patchOptions ?? {}
-    this.headless = config.headless ?? true
-    this.viewport = config.viewport ?? DEFAULT_VIEWPORT
-    this.relayUrl = config.relayUrl?.replace(/\/+$/, '') ?? 'http://127.0.0.1:9224'
-    this.relayToken = config.relayToken
-    this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const resolved = normalizeBrowserConfig(config)
+    this.browserPath = resolved.browserPath
+    this.usePatch = resolved.usePatch
+    this.patchOptions = resolved.patchOptions
+    this.headless = resolved.headless
+    this.viewport = resolved.viewport
+    this.relayUrl = resolved.relayUrl
+    this.relayToken = resolved.relayToken
+    this.timeoutMs = resolved.timeoutMs
     // Boot-time reap: a previously crashed/killed host leaves its spawned
     // Chromium behind (reparented to PID 1). Sweep the ownership registry for
     // browsers whose recorded owner is gone before opening anything new.
     // Fire-and-forget: cleanup must never block browser open.
     void reapOrphanBrowsers().catch(() => {})
+  }
+
+  /**
+   * Apply a live configuration update from the management UI.
+   *
+   * Backend, viewport, and relay changes close existing browser connections and
+   * tabs and stop the relay so the next operation uses the new setup; timeout
+   * changes apply to subsequent navigations without disturbing open tabs.
+   * @param config - the current plain configuration snapshot.
+   */
+  reconfigure(config: BrowserConfig = {}): void {
+    const next = normalizeBrowserConfig(config)
+    const connectionChanged =
+      this.browserPath !== next.browserPath ||
+      this.usePatch !== next.usePatch ||
+      this.patchOptions.proxy !== next.patchOptions.proxy ||
+      this.patchOptions.channel !== next.patchOptions.channel ||
+      this.headless !== next.headless ||
+      this.viewport.width !== next.viewport.width ||
+      this.viewport.height !== next.viewport.height ||
+      this.viewport.deviceScaleFactor !== next.viewport.deviceScaleFactor ||
+      this.relayUrl !== next.relayUrl ||
+      this.relayToken !== next.relayToken
+    this.browserPath = next.browserPath
+    this.usePatch = next.usePatch
+    this.patchOptions = next.patchOptions
+    this.headless = next.headless
+    this.viewport = next.viewport
+    this.relayUrl = next.relayUrl
+    this.relayToken = next.relayToken
+    this.timeoutMs = next.timeoutMs
+    if (connectionChanged) this.stop()
   }
 
   /**
