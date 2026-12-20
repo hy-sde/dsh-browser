@@ -8,7 +8,7 @@ Registers one host service on the composition (`ctx.browser`). The surface:
 
 - **Backends** — `resolveKind` maps a tool request to `launch` / `patch` / `attach` / `relay`, mirroring omp's kind resolution (`app.path` → spawn, `app.patch` / `usePatch` → patchright, `app.cdp_url` → attach, `app.relay` / `DSH_BROWSER_RELAY` → relay); `ensureRelay` starts the in-process relay server (default `http://127.0.0.1:9224`, ephemeral port fallback).
 - **Tabs** — `open` navigates a named tab (one tab per name, one browser connection per cwd+kind); `run` evaluates JS in a tab; `observe` returns title/url/size + an ARIA snapshot with `[ref=eN]` ids; `click`/`type` address elements by ARIA ref or CSS selector; `screenshot` writes a PNG; `close` closes tabs and, with `kill`, spawned browsers.
-- **Stealth** — the 14 omp-puppeteer init scripts run in every launched page (`src/stealth-scripts.ts`, generated), the machine-tell launch flags are suppressed, and a spoofed user-agent + client-hints override is applied on the browser CDP session.
+- **Stealth** — the 14 omp-puppeteer init scripts are vendored in `src/stealth-scripts.ts` (generated) and only the patches a live probe shows are needed are injected on a launched page, behind a `Function.prototype.toString` mask installed only when a native was replaced; the machine-tell launch flags are suppressed, a launch-time user agent covers shared/service workers, and a coherent user-agent + client-hints override is applied per page on a persistent CDP session.
 
 The ARIA snapshot is produced by the bundled Playwright ARIA-snapshot sources (Apache-2.0, Microsoft) vendored as `src/aria-bundle.ts` — the same generated bundle omp uses — so every snapshot carries actionable `[ref=eN]` ids that stay valid until the next snapshot. Observation reads (`open`/`observe`/`click`/`type`) survive one mid-read navigation: when the read's document is replaced mid-call, the read reruns once on the settled new document (user code in `run` never reruns).
 
@@ -16,7 +16,7 @@ The ARIA snapshot is produced by the bundled Playwright ARIA-snapshot sources (A
 
 | kind | resolution | browser |
 | --- | --- | --- |
-| `launch` | `app.path` (or `browserPath` config) | `chromium.launch({ executablePath, headless, args: STEALTH_LAUNCH_ARGS, ignoreDefaultArgs })` |
+| `launch` | `app.path` (or `browserPath` config) | `chromium.launch({ executablePath, headless, args: stealthLaunchArgs(...), ignoreDefaultArgs })` |
 | `patch` | `app.patch` / `usePatch` config | `patchright chromium.launch(...)` — a patchright-driven Chromium (Playwright fork closing Playwright's own automation leaks) |
 | `attach` | `app.cdp_url` | `chromium.connectOverCDP(cdpUrl)` — any real Chrome family endpoint |
 | `relay` | `app.relay` / `DSH_BROWSER_RELAY=1` | `chromium.connectOverCDP(relay)` — the relay impersonates Chrome's CDP discovery |

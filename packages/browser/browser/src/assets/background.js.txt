@@ -50,7 +50,10 @@ async function neutralizeForeignFrames(tabId) {
       injectImmediately: true,
       args: [chrome.runtime.id],
       func: (self) => {
-        let changed = 0;
+        let found = 0;
+        // A document in a sandbox without `allow-same-origin` has an opaque
+        // origin, and so does every blank document it gives a child frame.
+        const opaquePage = globalThis.origin === "null";
         const visit = (root) => {
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
           for (let element = walker.nextNode(); element; element = walker.nextNode()) {
@@ -58,24 +61,49 @@ async function neutralizeForeignFrames(tabId) {
             if (tag === "IFRAME" || tag === "FRAME") {
               const src = element.getAttribute("src") ?? "";
               if (src.startsWith("chrome-extension://") && !src.startsWith(`chrome-extension://${self}/`)) {
-                // `srcdoc` outranks `src`; a `<frame>` has no `srcdoc`. Hiding the emptied frame
-                // keeps its layout gap from flashing.
-                if (tag === "IFRAME") {
-                  element.setAttribute("srcdoc", "");
-                } else {
-                  element.setAttribute("src", "about:blank");
+                // `srcdoc` outranks `src`; a `<frame>` has no `srcdoc`. Setting
+                // `srcdoc` again would reload the frame and delay the blank
+                // document the retry waits for.
+                const frame = tag === "FRAME";
+                if (frame || element.getAttribute("srcdoc") === null) {
+                  const [attribute, blank] = frame ? ["src", "about:blank"] : ["srcdoc", ""];
+                  element.setAttribute(attribute, blank);
+                  // Chrome may still commit the navigation it had in flight after
+                  // the blank document, showing the other extension's page again
+                  // with no refusal left to sweep it. The blank document is the
+                  // parent's origin, so a load the parent cannot read is that late
+                  // commit. Where the blank document is opaque too, no load can be
+                  // read: each emptying is owed one load, and a load beyond those
+                  // is the late commit (oh-my-pi 2afd6b8c00).
+                  const sandbox = element.getAttribute("sandbox");
+                  const opaque = opaquePage || (sandbox !== null && !/(^|\s)allow-same-origin(\s|$)/i.test(sandbox));
+                  let owed = 1;
+                  element.addEventListener("load", () => {
+                    if (opaque ? owed > 0 : element.contentDocument !== null) {
+                      owed = Math.max(0, owed - 1);
+                      return;
+                    }
+                    owed++;
+                    element.setAttribute(attribute, blank);
+                  });
                 }
+                // Hiding the emptied frame keeps its layout gap from flashing.
                 element.style.setProperty("display", "none", "important");
-                changed++;
+                found++;
               }
             }
-            const shadow = chrome.dom.openOrClosedShadowRoot(element);
+            // It takes HTML elements only and throws for others (SVG, MathML),
+            // which would abort the whole sweep and lose what it emptied so far.
+            let shadow = null;
+            try {
+              shadow = chrome.dom.openOrClosedShadowRoot(element);
+            } catch {}
             if (shadow)
               visit(shadow);
           }
         };
         visit(document);
-        return changed;
+        return found;
       }
     });
     return results.reduce((total, frame) => total + (frame.result ?? 0), 0);
@@ -175,20 +203,40 @@ async function groupTabs(tabIds, title, color) {
   }
   return { grouped };
 }
+async function loadRelayGroupTitle() {
+  if (ompGroupTitle)
+    return ompGroupTitle;
+  const stored = await chrome.storage.session.get({ ompGroupTitle: "" }).catch(() => ({ ompGroupTitle: "" }));
+  ompGroupTitle = typeof stored.ompGroupTitle === "string" && stored.ompGroupTitle ? stored.ompGroupTitle : null;
+  return ompGroupTitle;
+}
 async function restoreGroups() {
-  if (!ompGroupTitle) {
-    const stored = await chrome.storage.session.get({ ompGroupTitle: "" }).catch(() => ({ ompGroupTitle: "" }));
-    ompGroupTitle = typeof stored.ompGroupTitle === "string" && stored.ompGroupTitle ? stored.ompGroupTitle : null;
-  }
-  if (!ompGroupTitle)
+  const title = await loadRelayGroupTitle();
+  if (!title)
     return;
-  const groups = await chrome.tabGroups.query({ title: ompGroupTitle }).catch(() => []);
+  const groups = await chrome.tabGroups.query({ title }).catch(() => []);
   for (const group of groups) {
     const tabs = await chrome.tabs.query({ groupId: group.id }).catch(() => []);
     const ids = tabs.map((tab) => tab.id).filter((id) => id !== undefined);
     if (ids.length > 0)
       await chrome.tabs.ungroup(ids).catch(() => {});
   }
+}
+// Chrome saves every tab group; closing the relay group's last tab only
+// closes it, leaving a saved chip in the bookmarks bar. Take a relay-grouped
+// tab out first; tabs in the user's own groups are left untouched.
+function ungroupRelayTab(tabId) {
+  return enqueueGroupOp(async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.groupId === -1 || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE)
+      return;
+    const title = await loadRelayGroupTitle();
+    if (!title)
+      return;
+    const group = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+    if (group?.title === title)
+      await chrome.tabs.ungroup(tabId).catch(() => {});
+  });
 }
 function post(msg) {
   if (ws?.readyState === WebSocket.OPEN)
@@ -250,6 +298,7 @@ async function runRpc(msg, originSocket) {
       return { tab: snap };
     }
     case "removeTab":
+      await ungroupRelayTab(msg.tabId);
       // Retried: a service-worker restart mid-close can leave the tab alive
       // for a moment; "No tab with id" means the close already happened.
       for (let attempt = 0; attempt < REMOVE_TAB_ATTEMPTS; attempt++) {
@@ -266,12 +315,12 @@ async function runRpc(msg, originSocket) {
         }
       }
       return {};
-    case "activateTab": {
-      const tab = await chrome.tabs.get(msg.tabId);
-      await chrome.windows.update(tab.windowId, { focused: true });
+    case "activateTab":
+      // Select the tab in its window without focusing the window: focusing
+      // would make the browser the active app and take the front from the
+      // user (oh-my-pi 0c95f11a47).
       await chrome.tabs.update(msg.tabId, { active: true });
       return {};
-    }
     case "group":
       return await enqueueGroupOp(() => groupTabs(msg.tabIds, msg.title, msg.color));
     case "ungroup":

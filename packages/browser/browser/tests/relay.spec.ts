@@ -76,6 +76,38 @@ describe('relay HTTP discovery', () => {
       ws.on('error', () => {})
     })
   })
+
+  it('rejects any Origin on /cdp, including extensions and opaque origins', async () => {
+    for (const origin of ['chrome-extension://' + 'a'.repeat(32), 'null']) {
+      const ws = new WebSocket(`${baseUrl.replace('http', 'ws')}/cdp`, { headers: { origin } })
+      const closed = Promise.withResolvers<number>()
+      ws.on('close', closed.resolve)
+      ws.on('error', () => {})
+      expect(await closed.promise).toBe(1008)
+    }
+  })
+
+  it('rejects malformed or foreign origins on /ext', async () => {
+    for (const origin of ['http://example.com', 'chrome-extension://short', 'chrome-extension://' + 'z'.repeat(32)]) {
+      const ws = new WebSocket(`${baseUrl.replace('http', 'ws')}/ext`, { headers: { origin } })
+      const closed = Promise.withResolvers<number>()
+      ws.on('close', closed.resolve)
+      ws.on('error', () => {})
+      expect(await closed.promise).toBe(1008)
+    }
+  })
+
+  it('accepts a valid chrome-extension origin on /ext', async () => {
+    const ws = new WebSocket(`${baseUrl.replace('http', 'ws')}/ext`, {
+      headers: { origin: `chrome-extension://${'a'.repeat(32)}` },
+    })
+    const opened = Promise.withResolvers<void>()
+    ws.on('open', () => opened.resolve())
+    ws.on('error', () => {})
+    await opened.promise
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    ws.close()
+  })
 })
 
 describe('relay kind resolution', () => {

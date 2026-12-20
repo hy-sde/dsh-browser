@@ -591,6 +591,14 @@ export class RelayBridge {
       this.#reply(conn, msg, {})
       return true
     }
+    // Sent raw, Chrome activates the tab's window, which on macOS takes the
+    // front from the user's app; selecting the tab in its window is all the
+    // agent needs of it (oh-my-pi 0c95f11a47).
+    if (msg.method === 'Page.bringToFront') {
+      await this.#rpc({ op: 'activateTab', tabId })
+      this.#reply(conn, msg, {})
+      return true
+    }
     try {
       const result = await this.#send(tabId, msg.method, msg.params, realSessionId)
       const response = (result as Record<string, unknown> | undefined) ?? {}

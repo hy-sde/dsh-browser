@@ -46,6 +46,8 @@ const WS_KEEPALIVE_MS = 30_000
 const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
 /** Default appearance of the browser tab group. */
 const DEFAULT_GROUP = { title: 'dsh', color: 'cyan' } as const
+/** `chrome-extension://<id>` → `<id>`; rejects malformed or non-extension origins. */
+const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/
 
 interface RelayWSSocket extends WebSocket {
   role?: 'cdp' | 'ext'
@@ -129,10 +131,10 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
     const url = new URL(req.url ?? '/', baseUrl)
     const path = url.pathname.replace(/\/+$/, '') || '/'
     if (path === '/cdp') {
-      // Native CDP clients send no Origin; reject web-page origins so a page
-      // can't drive the relay through the user's browser.
-      const origin = req.headers.origin
-      if (origin && origin.startsWith('http')) {
+      // Native CDP clients send no Origin; reject every browser origin so a
+      // web page or another extension can't drive the relay through the user's
+      // browser (oh-my-pi relay/server.ts).
+      if (req.headers.origin) {
         socket.close(1008, 'Forbidden')
         return
       }
@@ -149,7 +151,7 @@ export async function startRelayServer(opts: RelayServerOptions): Promise<RelayS
     }
     if (path === '/ext') {
       const origin = req.headers.origin
-      if (origin && !origin.startsWith('chrome-extension://')) {
+      if (origin && !EXTENSION_ORIGIN.test(origin)) {
         socket.close(1008, 'Forbidden')
         return
       }

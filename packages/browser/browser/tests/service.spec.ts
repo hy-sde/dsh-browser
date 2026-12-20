@@ -7,6 +7,7 @@
 
 import { existsSync } from 'node:fs'
 import { rmSync } from 'node:fs'
+import * as http from 'node:http'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -109,6 +110,59 @@ skip('ctx.browser over a real Chrome', { timeout: 20000 }, () => {
     const countBefore = service.browserCount
     await service.close('tmp', { kind: launchKind, cwd: dir, kill: true })
     expect(service.browserCount).toBeLessThan(countBefore)
+  })
+
+  it('applies the spoofed UA and client hints to pages and workers without headless tells', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/worker.js') {
+        res.writeHead(200, { 'content-type': 'text/javascript' }).end('postMessage(navigator.userAgent)')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<title>stealth</title><body>ok</body>')
+    })
+    const listening = Promise.withResolvers<void>()
+    server.listen(0, '127.0.0.1', listening.resolve)
+    await listening.promise
+    try {
+      const address = server.address()
+      if (typeof address !== 'object' || address === null) throw new Error('test server has no address')
+      await service.open('stealth', `http://127.0.0.1:${address.port}/`, { kind: launchKind, cwd: dir })
+      const report = await service.run('stealth', `(async () => {
+        const { promise, resolve } = Promise.withResolvers()
+        const worker = new Worker('/worker.js')
+        worker.onmessage = event => resolve(event.data)
+        const workerUa = await promise
+        const high = navigator.userAgentData
+          ? await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platformVersion', 'fullVersionList'])
+          : undefined
+        return {
+          ua: navigator.userAgent,
+          webdriver: navigator.webdriver,
+          brands: navigator.userAgentData?.brands ?? [],
+          high,
+          workerUa,
+        }
+      })()`, { kind: launchKind, cwd: dir }) as {
+        ua: string
+        webdriver: boolean
+        brands: Array<{ brand: string; version: string }>
+        high?: { architecture: string; bitness: string; platformVersion: string; fullVersionList: Array<{ brand: string; version: string }> }
+        workerUa: string
+      }
+      expect(report.ua).not.toContain('HeadlessChrome')
+      expect(report.ua).toContain('Chrome/')
+      expect(report.webdriver).toBe(false)
+      expect(report.workerUa).toBe(report.ua)
+      expect(report.brands.length).toBeGreaterThan(0)
+      expect(report.high?.architecture).not.toBe('')
+      expect(report.high?.bitness).toBe('64')
+      expect(report.high?.platformVersion).not.toBe('')
+      expect(report.high?.fullVersionList.length).toBeGreaterThan(0)
+    } finally {
+      const closed = Promise.withResolvers<void>()
+      server.close(() => closed.resolve())
+      await closed.promise
+    }
   })
 })
 

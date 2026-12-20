@@ -1,4 +1,4 @@
-# Security
+# Security policy
 
 ## Reporting a vulnerability
 
@@ -13,17 +13,28 @@ timeline after triage.
 
 ## Security notes for this project
 
-- `@hy-sde-org/dsh-memory` persists agent-curated text under
-  `<harness home>/memories/<project>/` and applies injection-neutralization
-  (control chars, `<`/backticks, `~~~` fences) plus secret-redaction
-  (AWS/OpenAI/DeepSeek/full-URL/GitHub-token patterns) on every write and on
-  the read of bank/lesson content where the backend re-normalizes. All
-  local-file I/O goes through the default Node `fs` module only — no network
-  listener is opened, and no remote memory service is contacted.
-- A secret that landed in the bank in raw form during a past run would stay
-  readable until edited, because redaction is applied at write time and cannot
-  retroactively erase what is already on disk; treat memory banks as
-  credentials-adjacent and rely on the harness's own credential redaction to
-  keep `DEEPSEEK_API_KEY`-style values out of tool calls.
-- `@hy-sde-org/dsh-tool-memory` ships no tools that write outside the memory
-  store; the five tools call only the host `ctx.memory` service.
+- `@hy-sde-org/dsh-browser` spawns a local Chrome-family browser (with a
+  temporary seeded profile that is removed on close), attaches to a CDP
+  endpoint, or drives the user's own tabs through the relay and companion MV3
+  extension.
+- The relay server binds `127.0.0.1` only and impersonates Chrome's CDP
+  discovery endpoint. Anyone who can reach that port can drive the attached
+  browser, so keep it loopback-only and configure `relayToken` when other local
+  users or processes share the host. `/cdp` rejects any request carrying an
+  `Origin` header; `/ext` accepts only `chrome-extension://<32-char-id>`
+  origins.
+- The relay's companion extension needs the `debugger` permission and
+  `<all_urls>` host access to drive the user's own tabs. Review the extension
+  assets under `packages/browser/browser/src/assets/` before sideloading them.
+- The stealth layer raises the cost of basic fingerprint checks; it does not
+  guarantee bypassing bot protection or site terms. Use the browser only on
+  sites you are authorized to access.
+- `app.patch` uses the optional `patchright` peer at runtime. It is not
+  vendored into this repository; install it explicitly when needed.
+- Screenshots written by the tool go to the configured `screenshotDir` (by
+  default `<cwd>/.dsh-browser`) and may contain sensitive page content.
+- JavaScript evaluated through the `browser` tool runs with the page's
+  privileges. Treat tool calls as trusted agent actions and scope profiles,
+  sessions, and presets accordingly.
+- Parsed ARIA snapshots and page titles are untrusted page content and are
+  returned to the model as text; they are never executed by the service.

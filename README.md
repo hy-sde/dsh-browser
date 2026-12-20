@@ -1,8 +1,6 @@
-<!-- MIRROR-NOTE:START -->
 > [!NOTE]
-> 📦 This plugin lives in the [**dsh-plugins**](https://github.com/hy-sde/dsh-plugins) monorepo — file issues & pull requests there.
+> 📦 This plugin is developed in the standalone [**hy-sde/dsh-browser**](https://github.com/hy-sde/dsh-browser) repository — file issues & pull requests there.
 > npm: [`@hy-sde-org/dsh-browser`](https://www.npmjs.com/package/@hy-sde-org/dsh-browser) · [`@hy-sde-org/dsh-tool-browser`](https://www.npmjs.com/package/@hy-sde-org/dsh-tool-browser)
-<!-- MIRROR-NOTE:END -->
 
 # dsh-browser — agentic browser (stealth + relay/CDP-attach) for DeepSeek Harness
 
@@ -29,7 +27,8 @@ An agent's plain `fetch` dies at the first bot wall or fingerprint check,
 and the usual workarounds mean accounts, API keys, or brittle one-off glue.
 This plugin is the credential-free alternative: a real browser the agent
 steers, with the stealth work already done — 14 omp-puppeteer init scripts
-with stripped launch flags and spoofed UA/client-hints (`app.path`),
+applied on demand from a live probe with stripped launch flags and spoofed
+UA/client-hints (`app.path`),
 patchright's automation-leak-patched Chromium for the hardest walls
 (`app.patch`), attach to a browser you already run (`app.cdp_url`),
 or drive your own Chrome tabs through the relay + companion extension
@@ -58,7 +57,7 @@ dsh --version
 ## The surface
 
 - **Four backends** — `app.path` spawns a stealth-patched browser binary
-  (14 omp-puppeteer init scripts + stripped launch flags + spoofed
+  (on-demand omp-puppeteer init scripts + stripped launch flags + spoofed
   UA/client-hints), `app.patch` drives Chromium through patchright (a
   Playwright fork closing Playwright's own automation leaks, optional
   `patchright` peer),

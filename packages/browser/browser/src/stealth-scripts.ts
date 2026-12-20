@@ -1,16 +1,14 @@
 /**
- * Stealth init scripts ported verbatim from oh-my-pi (MIT — see LICENSE).
- * Each script runs in every new document; together they hide Playwright/Puppeteer
- * fingerprints: navigator.webdriver, automation UA + client hints, sourceURL
- * tampering, fonts, WebGL, canvas/audio, plugins, hardware, codecs, workers, locale.
- * Generated — regenerate from omp `coding-agent/src/tools/puppeteer/*.txt`.
+ * Stealth patches ported verbatim from oh-my-pi (MIT — see LICENSE).
+ * Each script corrects one fingerprint tell; the injection bootstrap runs
+ * only the patches a live probe shows are needed, then masks the replaced
+ * natives (see `stealth.ts`). Generated from omp
+ * `coding-agent/src/tools/puppeteer/*.txt`.
+ * @module @hy-sde-org/dsh-browser/stealth-scripts
  */
-import type { Page } from 'playwright-core'
 
-interface StealthScript { name: string; source: string }
-
-const scripts: StealthScript[] = [
-  { name: '00_stealth_tampering', source: `// Register native-looking source for common fingerprinted functions without
+export const STEALTH_SCRIPTS = {
+  tampering: `// Register native-looking source for common fingerprinted functions without
 // adding own toString properties.
 const patchedFns = [
   [window.alert, "alert"],
@@ -34,7 +32,11 @@ for (const [fn, name] of patchedFns) {
 
 // Patch Object.getOwnPropertyDescriptor to return native-looking accessor
 // source through the shared Function.prototype.toString registry.
-const patchedGetOwnPropertyDescriptor = function getOwnPropertyDescriptor(obj, prop) {
+// A method shorthand is what the platform's own builtin looks like: non-constructible, no own
+// \`prototype\`, and a name/length that match — a \`function\` declaration is constructible and shows
+// an own \`prototype\`, which a shape check sees even through a masked toString.
+const patchedGetOwnPropertyDescriptor = {
+  getOwnPropertyDescriptor(obj, prop) {
   const descriptor = Reflect_apply(Object_getOwnPropertyDescriptor, this, [obj, prop]);
   if (!descriptor) return descriptor;
 
@@ -45,17 +47,17 @@ const patchedGetOwnPropertyDescriptor = function getOwnPropertyDescriptor(obj, p
     patchToString(descriptor.set, "set " + String(prop));
   }
 
-  return descriptor;
-};
+    return descriptor;
+  },
+}.getOwnPropertyDescriptor;
 patchToString(patchedGetOwnPropertyDescriptor, "getOwnPropertyDescriptor");
 Object_defineProperty(Object, "getOwnPropertyDescriptor", {
   value: patchedGetOwnPropertyDescriptor,
   writable: true,
   configurable: true,
   enumerable: false,
-});
-` },
-  { name: '01_stealth_activity', source: `{
+});`,
+  activity: `{
   const visibilityDescriptors = Object_getOwnPropertyDescriptors({
     get hidden() {
       return false;
@@ -79,6 +81,13 @@ Object_defineProperty(Object, "getOwnPropertyDescriptor", {
   const focusDescriptor = Object_getOwnPropertyDescriptor(
     {
       hasFocus() {
+        // \`hasFocus\` is a Document method: another receiver (an iframe document, or a
+        // non-document) must answer like the native one, not inherit this document's state.
+        if (this !== document) {
+          const nativeHasFocus = Object_getOwnPropertyDescriptor(Document.prototype, "hasFocus");
+          const native = nativeHasFocus && nativeHasFocus.value;
+          if (typeof native === "function") return Reflect_apply(native, this, []);
+        }
         return document.visibilityState === "visible";
       },
     },
@@ -134,9 +143,8 @@ Object_defineProperty(Object, "getOwnPropertyDescriptor", {
       });
     }
   }
-}
-` },
-  { name: '02_stealth_hairline', source: `{
+}`,
+  hairline: `{
   const htmlElementOffsetHeightDescriptor =
     typeof HTMLElement === "undefined"
       ? undefined
@@ -166,40 +174,48 @@ Object_defineProperty(Object, "getOwnPropertyDescriptor", {
     elementIdDescriptor &&
     typeof elementIdDescriptor.get === "function"
   ) {
-    const offsetHeightGetter = new Window_Proxy(offsetHeightDescriptor.get, {
-      apply(target, thisArg, args) {
-        const height = Reflect_apply(target, thisArg, args);
+    const isCollapsedProbe = (thisArg) =>
+      Object_getPrototypeOf(thisArg) === HTMLDivElement.prototype &&
+      Reflect_apply(elementIdDescriptor.get, thisArg, []) === "modernizr";
 
-        if (
-          height === 0 &&
-          Object_getPrototypeOf(thisArg) === HTMLDivElement.prototype &&
-          Reflect_apply(elementIdDescriptor.get, thisArg, []) === "modernizr"
-        ) {
-          return 1;
-        }
+    const patchMeasurement = (name) => {
+      const descriptor = Object_getOwnPropertyDescriptor(offsetHeightPrototype, name);
+      if (!descriptor || typeof descriptor.get !== "function" || !descriptor.configurable) return;
+      const getter = new Window_Proxy(descriptor.get, {
+        apply(target, thisArg, args) {
+          const measured = Reflect_apply(target, thisArg, args);
+          return measured === 0 && isCollapsedProbe(thisArg) ? 1 : measured;
+        },
+      });
+      patchToString(getter, "get " + name);
+      Object_defineProperty(offsetHeightPrototype, name, Object_assign({}, descriptor, { get: getter }));
+    };
 
-        return height;
-      },
-    });
-
-    patchToString(offsetHeightGetter, "get offsetHeight");
-
-    Object_defineProperty(
-      offsetHeightPrototype,
-      "offsetHeight",
-      Object_assign({}, offsetHeightDescriptor, {
-        get: offsetHeightGetter,
-      }),
-    );
+    patchMeasurement("offsetHeight");
+    patchMeasurement("offsetWidth");
   }
-}
-` },
-  { name: '03_stealth_botd', source: `
+}`,
+  botd: `
 // Ensure navigator.webdriver behaves like real Chrome
-if (navigator.webdriver !== false && navigator.webdriver !== undefined) {
+// Deleting the property leaves \`"webdriver" in navigator\` false, which no real browser reports;
+// replace it with a native-shaped accessor that answers false instead.
+if (navigator.webdriver !== false) {
 	const proto = Object_getPrototypeOf(navigator);
-	if (proto && "webdriver" in proto) {
-		delete proto.webdriver;
+	const descriptor = proto && Object_getOwnPropertyDescriptor(proto, "webdriver");
+	if (proto && descriptor && descriptor.configurable) {
+		// Object-literal shorthand is the only place \`get x()\` is valid syntax; a plain
+		// \`function get x()\` is a SyntaxError that would take the whole patch down.
+		const webdriverGetter = Object_getOwnPropertyDescriptor(
+			{ get webdriver() { return false; } },
+			"webdriver",
+		).get;
+		if (typeof patchToString === "function") patchToString(webdriverGetter, "get webdriver");
+		Object_defineProperty(proto, "webdriver", {
+			get: webdriverGetter,
+			set: descriptor.set,
+			enumerable: descriptor.enumerable,
+			configurable: descriptor.configurable,
+		});
 	}
 }
 
@@ -208,7 +224,7 @@ if (!window.chrome) {
 	Object_defineProperty(window, "chrome", {
 		writable: true,
 		enumerable: true,
-		configurable: false,
+		configurable: true,
 		value: {},
 	});
 }
@@ -228,13 +244,11 @@ if (window.chrome && !("app" in window.chrome)) {
 		},
 	};
 
-	const makeError = (fn) => new TypeError(\`Error in invocation of app.\${fn}()\`);
+	const makeError = (fn) => new TypeError(\`Error in invocation of app.\${fn}(optional function callback): \`);
 
 	window.chrome.app = {
 		...STATIC_DATA,
-		get isInstalled() {
-			return false;
-		},
+		isInstalled: false,
 		getDetails: function getDetails() {
 			if (arguments.length) throw makeError("getDetails");
 			return null;
@@ -563,7 +577,12 @@ if (navigator.permissions?.query) {
 			return originalQuery.call(this, parameters);
 		};
 		patchToString(patchedPermissionsQuery, "query");
-		navigator.permissions.query = patchedPermissionsQuery;
+		Object_defineProperty(Object_getPrototypeOf(navigator.permissions), "query", {
+			value: patchedPermissionsQuery,
+			writable: true,
+			enumerable: true,
+			configurable: true,
+		});
 	}
 }
 
@@ -573,9 +592,8 @@ for (const prop of documentProps) {
 	if (prop.startsWith("cdc_")) {
 		delete document[prop];
 	}
-}
-` },
-  { name: '04_stealth_iframe', source: `const iframeWindowProxies = new WeakMap();
+}`,
+  iframe: `const iframeWindowProxies = new WeakMap();
 
 const isFrameIndexKey = (key) => {
 	if (typeof key !== "string" || key === "") return false;
@@ -748,9 +766,8 @@ if (
 		enumerable: iframeSrcdocDescriptor.enumerable,
 		configurable: iframeSrcdocDescriptor.configurable,
 	});
-}
-` },
-  { name: '05_stealth_webgl', source: `const webglPlatformSource =
+}`,
+  webgl: `const webglPlatformSource =
 	String(navigator.userAgentData?.platform || navigator.platform || "") +
 	" " +
 	String(navigator.userAgent || "");
@@ -864,7 +881,10 @@ const webglGetContextProfile = (target, thisArg) => {
 const webglGetParameterHandler = {
 	apply(target, thisArg, args) {
 		const nativeValue = Reflect_apply(target, thisArg, args);
-		const param = args[0];
+		// WebGL's IDL coerces the enum, so \`getParameter("37446")\` is the same query: coerce before
+		// matching or a string argument returns the unmasked renderer.
+		const raw = args[0];
+		const param = typeof raw === "number" ? raw : Number(raw);
 		if (param === 0x1f00 && typeof nativeValue === "string") return "WebKit";
 		if (param === 0x1f01 && typeof nativeValue === "string") return "WebKit WebGL";
 		if ((param === 0x9245 || param === 0x9246) && typeof nativeValue === "string") {
@@ -982,9 +1002,8 @@ if (window.WebGL2RenderingContext) {
 		"getShaderPrecisionFormat",
 		webglGetShaderPrecisionFormatHandler,
 	);
-}
-` },
-  { name: '06_stealth_screen', source: `;(() => {
+}`,
+  screen: `;(() => {
   if (typeof Window_Proxy !== "function" || typeof Reflect_apply !== "function") return;
 
   const screenObject = window.screen;
@@ -1243,9 +1262,8 @@ if (window.WebGL2RenderingContext) {
       );
     }
   }
-})();
-` },
-  { name: '07_stealth_fonts', source: `const commonFonts = [
+})();`,
+  fonts: `const commonFonts = [
   "Arial",
   "Arial Black",
   "Arial Narrow",
@@ -1321,30 +1339,17 @@ if ("queryLocalFonts" in window) {
   });
 }
 
-const originalGetContext = HTMLCanvasElement.prototype.getContext;
-const patchedGetContext = function getContext(type, options) {
-  const ctx = originalGetContext.call(this, type, options);
-  if (ctx && type === "2d") {
-    const originalFillText = ctx.fillText;
-    const patchedFillText = function fillText(text, x, y, maxWidth) {
-      const noiseX = (Math_random() - 0.5) * 0.02;
-      const noiseY = (Math_random() - 0.5) * 0.02;
-      return originalFillText.call(
-        this,
-        text,
-        x + noiseX,
-        y + noiseY,
-        maxWidth,
-      );
-    };
-    patchToString(patchedFillText, "fillText");
-    ctx.fillText = patchedFillText;
-  }
-  return ctx;
+// Patch the prototype once: wrapping per getContext() call would re-wrap the
+// same cached context on every acquisition and grow the call stack unbounded.
+const originalFillText = CanvasRenderingContext2D.prototype.fillText;
+const patchedFillText = function fillText(text, x, y, maxWidth) {
+  const noiseX = (Math_random() - 0.5) * 0.02;
+  const noiseY = (Math_random() - 0.5) * 0.02;
+  return originalFillText.call(this, text, x + noiseX, y + noiseY, maxWidth);
 };
-patchToString(patchedGetContext, "getContext");
-HTMLCanvasElement.prototype.getContext = patchedGetContext;` },
-  { name: '08_stealth_audio', source: `// Spoof AudioContext latency values to look like real hardware.
+patchToString(patchedFillText, "fillText");
+CanvasRenderingContext2D.prototype.fillText = patchedFillText;`,
+  audio: `// Spoof AudioContext latency values to look like real hardware.
 const audioLatencyAccessors = {
   get baseLatency() {
     return 0.005;
@@ -1406,10 +1411,10 @@ if (window.OfflineAudioContext) {
 
 if (window.AudioContext) {
   defineAudioGetter(AudioContext.prototype, "sampleRate");
-}
-` },
-  { name: '09_stealth_locale', source: `const locale = "en-US";
-const languages = [locale, "en"];
+}`,
+  locale: `const locale = "en-US";
+// Native \`navigator.languages\` is frozen, sealed and identity-stable across reads.
+const languages = Object.freeze([locale, "en"]);
 
 const sameLanguages = (value) => {
   if (!value || value.length !== languages.length) return false;
@@ -1458,9 +1463,8 @@ if (navigator.language !== locale) {
 
 if (!sameLanguages(navigator.languages)) {
   defineNavigatorAccessor("languages");
-}
-` },
-  { name: '10_stealth_plugins', source: `const mimeTypesData = [
+}`,
+  plugins: `const mimeTypesData = [
 	{
 		type: "application/pdf",
 		suffixes: "pdf",
@@ -1661,19 +1665,31 @@ for (const pluginData of pluginsData) {
 	});
 }
 
-const patchNavigator = (name, value) =>
-	Object_defineProperty(Object_getPrototypeOf(navigator), name, {
-		get() {
-			return value;
+const patchNavigator = (name, value) => {
+	// A named getter with native flags, registered in the mask: an anonymous enumerable-false
+	// accessor is visible through getOwnPropertyDescriptor(s)/__lookupGetter__ even when the
+	// single-descriptor path is masked.
+	const getter = Object_getOwnPropertyDescriptor(
+		{
+			get [name]() {
+				return value;
+			},
 		},
+		name,
+	).get;
+	if (typeof patchToString === "function") patchToString(getter, "get " + name);
+	Object_defineProperty(Object_getPrototypeOf(navigator), name, {
+		get: getter,
+		enumerable: true,
+		configurable: true,
 	});
+};
 
 if (!("plugins" in navigator) || navigator.plugins.length === 0) {
 	patchNavigator("plugins", plugins);
 	patchNavigator("mimeTypes", mimeTypes);
-}
-` },
-  { name: '11_stealth_hardware', source: `const hardwareConcurrencyName = "hardwareConcurrency";
+}`,
+  hardware: `const hardwareConcurrencyName = "hardwareConcurrency";
 let hardwareConcurrencyProto = Object_getPrototypeOf(navigator);
 let hardwareConcurrencyOwner;
 let hardwareConcurrencyDescriptor;
@@ -1731,9 +1747,8 @@ if (shouldPatchHardwareConcurrency) {
 		enumerable: hardwareConcurrencyDescriptor.enumerable,
 		configurable: hardwareConcurrencyDescriptor.configurable,
 	});
-}
-` },
-  { name: '12_stealth_codecs', source: `const parseInput = (arg) => {
+}`,
+  codecs: `const parseInput = (arg) => {
 	const [mime, codecStr] = arg.trim().split(";");
 	let codecs = [];
 	if (codecStr && codecStr.includes('codecs="')) {
@@ -1755,6 +1770,9 @@ const proxiedCanPlayType = new Window_Proxy(originalCanPlayType, {
 		if (!args || !args.length) {
 			return Reflect_apply(target, ctx, args);
 		}
+		// The IDL coerces its argument; only a string needs parsing, so anything else goes to the
+		// native method instead of throwing \`trim is not a function\`.
+		if (typeof args[0] !== "string") return Reflect_apply(target, ctx, args);
 		const { mime, codecs } = parseInput(args[0]);
 		if (mime === "video/mp4" && codecs.includes("avc1.42E01E")) {
 			return "probably";
@@ -1774,9 +1792,8 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 	writable: true,
 	configurable: true,
 	enumerable: true,
-});
-` },
-  { name: '13_stealth_worker', source: `const patchWorkerConstructor = (name, OriginalWorker) => {
+});`,
+  worker: `const patchWorkerConstructor = (name, OriginalWorker) => {
 	if (typeof OriginalWorker !== "function") return;
 
 	const windowDescriptor = Object_getOwnPropertyDescriptor(window, name);
@@ -1856,7 +1873,7 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 		return absoluteUrl.href;
 	};
 
-	const buildWorkerPrelude = () => {
+	const buildWorkerPrelude = (depth = 0) => {
 		const values = [];
 		const addNavigatorString = (prop) => {
 			try {
@@ -1866,6 +1883,19 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 		};
 		addNavigatorString("userAgent");
 		addNavigatorString("platform");
+		// Workers expose their own navigator: a page-level numeric patch (hardwareConcurrency) has to
+		// be mirrored here or the page and its workers disagree, which is its own tell.
+		const addNavigatorNumber = (prop) => {
+			try {
+				const value = navigator[prop];
+				if (typeof value === "number") values.push([prop, value]);
+			} catch {}
+		};
+		addNavigatorNumber("hardwareConcurrency");
+		try {
+			const languages = navigator.languages;
+			if (languages && typeof languages.length === "number") values.push(["languages", Array.prototype.slice.call(languages)]);
+		} catch {}
 		if (!values.length) return "";
 
 		return \`(() => {
@@ -1877,7 +1907,39 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 		const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 		const getPrototypeOf = Object.getPrototypeOf;
 		const Reflect_apply = Reflect.apply;
+		const Reflect_construct = Reflect.construct;
 		const nativeFunctionToString = Function.prototype.toString;
+		// Built as a value, so no newline escape has to survive the page-side template.
+		const NL = String.fromCharCode(10);
+		const SELF_PRELUDE = "";
+		// Nested workers get these same values. Built by concatenation so no nested template
+		// delimiters need escaping.
+		const CHILD_SOURCE =
+			SELF_PRELUDE ||
+			[
+				"(() => {",
+				"try {",
+				"const values = " + JSON.stringify(values) + ";",
+				"const nav = self.navigator;",
+				"if (!nav) return;",
+				"const sources = new WeakMap();",
+				"for (let i = 0; i < values.length; i += 1) {",
+				"const prop = values[i][0];",
+				"const value = values[i][1];",
+				"const getter = Object.getOwnPropertyDescriptor({ get [prop]() { return value; } }, prop).get;",
+				"sources.set(getter, 'function get ' + prop + '() { [native code] }');",
+				"let owner = nav;",
+				"while (owner && !Object.getOwnPropertyDescriptor(owner, prop)) owner = Object.getPrototypeOf(owner);",
+				"if (!owner) { Object.defineProperty(nav, prop, { get: getter, enumerable: true, configurable: true }); continue; }",
+				"try { Object.defineProperty(owner, prop, { get: getter, enumerable: true, configurable: true }); }",
+				"catch (_) { Object.defineProperty(nav, prop, { get: getter, enumerable: true, configurable: true }); }",
+				"}",
+				"const toString = new Proxy(Function.prototype.toString, { apply: (t, o, a) => sources.get(o) || Reflect.apply(t, o, a) });",
+				"sources.set(toString, 'function toString() { [native code] }');",
+				"Object.defineProperty(Function.prototype, 'toString', { value: toString, writable: true, configurable: true });",
+				"} catch (_) {}",
+				"})();",
+			].join("\\\\n");
 		const nativeSources = new WeakMap();
 		const WeakMap_get = WeakMap.prototype.get;
 		const WeakMap_has = WeakMap.prototype.has;
@@ -1902,21 +1964,69 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 			try {
 				if (nav[prop] === value) continue;
 			} catch (_) {}
-			const found = findDescriptor(prop);
-			const owner = found[0];
-			const descriptor = found[1];
-			if (!owner || (descriptor && descriptor.configurable === false)) continue;
 			const getterDescriptor = getOwnPropertyDescriptor({ get [prop]() { return value; } }, prop);
 			const getter = getterDescriptor && getterDescriptor.get;
 			if (typeof getter !== "function") continue;
 			rememberNative(getter, "function get " + prop + "() { [native code] }");
-			defineProperty(owner, prop, {
-				get: getter,
-				enumerable: descriptor ? descriptor.enumerable : true,
-				configurable: true,
-			});
+			const found = findDescriptor(prop);
+			const owner = found[0];
+			const descriptor = found[1];
+			// A worker's navigator slot can be non-configurable: fall back to an own property there
+			// rather than leave the worker disagreeing with its page, and fall back again if the
+			// prototype write throws.
+			try {
+				if (!owner || (descriptor && descriptor.configurable === false)) throw 0;
+				defineProperty(owner, prop, {
+					get: getter,
+					enumerable: descriptor ? descriptor.enumerable : true,
+					configurable: true,
+				});
+			} catch (_) {
+				defineProperty(nav, prop, { get: getter, enumerable: true, configurable: true });
+			}
 			patched = true;
 		}
+		// A worker can spawn workers of its own; they are separate realms and stay pristine unless
+		// they get this same prelude. SELF_PRELUDE is this source, embedded by the caller.
+		const wrapNestedWorker = (name) => {
+			const Original = self[name];
+			if (typeof Original !== "function") return;
+			const proxied = new Proxy(Original, {
+					construct(target, args, newTarget) {
+						try {
+							const first = args && args[0];
+							if (typeof first === "string" && CHILD_SOURCE) {
+								const resolved = new URL(first, globalThis.SELF_BASE || self.location.href);
+								const target_ = resolved.href;
+								const blob = new Blob(
+									[
+										CHILD_SOURCE +
+											NL +
+											"globalThis.SELF_BASE = " +
+											JSON.stringify(target_) +
+											";" +
+											NL +
+											"importScripts(" +
+											JSON.stringify(target_) +
+											");",
+									],
+									{ type: "application/javascript" },
+								);
+								const wrapped = URL.createObjectURL(blob);
+								const next = args.slice();
+								next[0] = wrapped;
+								return Reflect_construct(target, next, newTarget);
+							}
+						} catch (_) {}
+						return Reflect_construct(target, args, newTarget);
+					},
+				});
+			rememberNative(proxied, "function " + name + "() { [native code] }");
+			defineProperty(self, name, { value: proxied, writable: true, configurable: true });
+			patched = true;
+		};
+		wrapNestedWorker("Worker");
+		wrapNestedWorker("SharedWorker");
 		if (!patched) return;
 		const toStringDescriptor = getOwnPropertyDescriptor(Function.prototype, "toString");
 		if (toStringDescriptor && toStringDescriptor.configurable === false) return;
@@ -1950,7 +2060,11 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 
 		try {
 			const blob = new Window_Blob(
-				[prelude, "\\n", \`importScripts(\${JSON.stringify(originalUrl)});\`],
+				[
+					prelude,
+					"\\nglobalThis.SELF_BASE = " + JSON.stringify(originalUrl) + ";",
+					\`importScripts(\${JSON.stringify(originalUrl)});\`,
+				],
 				{ type: "application/javascript" },
 			);
 			const url = Reflect_apply(URL_createObjectURL, NativeURL, [blob]);
@@ -2010,11 +2124,8 @@ Object_defineProperty(HTMLMediaElement.prototype, "canPlayType", {
 try {
 	patchWorkerConstructor("Worker", window.Worker);
 	patchWorkerConstructor("SharedWorker", window.SharedWorker);
-} catch {}
-` },
-]
+} catch {}`,
+} as const
 
-/** Run every stealth script in a freshly created page; call before navigation. */
-export async function installStealth(page: Page): Promise<void> {
-  for (const script of scripts) await page.addInitScript(script.source)
-}
+/** Name of one stealth patch script. */
+export type StealthScriptName = keyof typeof STEALTH_SCRIPTS

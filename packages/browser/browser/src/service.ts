@@ -22,17 +22,18 @@
 
 import { rm } from 'node:fs/promises'
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { chromium, type Browser as PlaywrightBrowser, type BrowserServer as PlaywrightServer, type Page as PlaywrightPage } from 'playwright-core'
+import { chromium, type Browser as PlaywrightBrowser, type BrowserContext, type BrowserServer as PlaywrightServer, type Page as PlaywrightPage } from 'playwright-core'
 import { forgetOwnedBrowser, isPidAlive, reapOrphanBrowsers, recordOwnedBrowser } from './orphan-registry.ts'
 import { captureAriaSnapshot, resolveAriaRefElement } from './aria.ts'
 import { openSeededProfileDir } from './profile-seed.ts'
 import {
   DEFAULT_VIEWPORT,
-  STEALTH_LAUNCH_ARGS,
-  applyUserAgentOverride,
+  browserUserAgentArg,
   preparePage,
   resolveUserAgentOverride,
   stealthIgnoreDefaultArgs,
+  stealthLaunchArgs,
+  type UserAgentOverride,
 } from './stealth.ts'
 import { startRelayServer, type RelayServer } from './relay/server.ts'
 import { resolveRelayKind } from './relay/kind.ts'
@@ -71,6 +72,10 @@ interface BrowserEntry {
   pid?: number
   /** Ephemeral profile directory seeded for a launch-kind browser; removed on close. */
   profileDir?: string
+  /** Coherent UA/client-hints override for a spawned browser (launch/patch). */
+  override?: UserAgentOverride
+  /** Shared browser context for a spawned browser (launch/patch); pages in it share cookies and the context UA. */
+  context?: BrowserContext
 }
 
 interface TabEntry {
@@ -80,6 +85,15 @@ interface TabEntry {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
+
+/** Playwright's bundled Chromium path, or undefined when it cannot be resolved. */
+function chromiumExecutablePath(): string | undefined {
+  try {
+    return chromium.executablePath()
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Bounded settle before the one rerun of an observation read that lost its
@@ -161,10 +175,14 @@ export class BrowserService extends Service {
       // preferences can be seeded before Chromium reads them; Playwright's
       // own ephemeral profile offers no path to write `Preferences` to.
       const profileDir = await openSeededProfileDir()
+      // Shared/service workers ignore CDP UA overrides; pass the browser's real
+      // Chrome identity at launch too so they never report `HeadlessChrome`.
+      const uaPath = executablePath ?? chromiumExecutablePath()
+      const userAgentArg = await browserUserAgentArg(uaPath)
       const launchOptions = {
         executablePath,
         headless: this.headless,
-        args: [...STEALTH_LAUNCH_ARGS],
+        args: [...stealthLaunchArgs(this.viewport, this.headless), ...(userAgentArg === undefined ? [] : [userAgentArg])],
         ignoreDefaultArgs: stealthIgnoreDefaultArgs(executablePath),
         userDataDir: profileDir,
       } as never
@@ -175,7 +193,7 @@ export class BrowserService extends Service {
         // newBrowserCDPSession (UA override) works over the connection.
         const server = await chromium.launchServer(launchOptions)
         const browser = await chromium.connect(server.wsEndpoint())
-        void applyUserAgentOverride(browser, await resolveUserAgentOverride(browser))
+        const override = await resolveUserAgentOverride(browser)
         // Record our own spawned browser in the orphan registry so a later host
         // can reap it if THIS process dies before closing it. `launch` pids only
         // (attach/relay browsers belong to other owners and must never be
@@ -185,7 +203,7 @@ export class BrowserService extends Service {
         if (pid !== undefined) {
           void recordOwnedBrowser(pid).catch(() => {})
         }
-        return { kind, server, browser, headless: this.headless, cwd, profileDir, ...(pid !== undefined ? { pid } : {}) }
+        return { kind, server, browser, headless: this.headless, cwd, profileDir, override, ...(pid !== undefined ? { pid } : {}) }
       } catch (error) {
         void rm(profileDir, { recursive: true, force: true }).catch(() => { /* temp residue */ })
         throw error
@@ -200,10 +218,12 @@ export class BrowserService extends Service {
       // same hardening as the launch backend, on a leak-patched driver.
       const browser = await launchPatchrightBrowser({
         headless: this.headless,
-        args: [...STEALTH_LAUNCH_ARGS],
+        args: stealthLaunchArgs(this.viewport, this.headless),
         ignoreDefaultArgs: stealthIgnoreDefaultArgs(),
         ...this.patchOptions,
       })
+      const playwrightBrowser = browser as PlaywrightBrowser
+      const override = await resolveUserAgentOverride(playwrightBrowser).catch(() => undefined)
       // The patch backend spawns its own Chromium with no launchServer handle;
       // record its pid like a launch's so a crashed host's patch browser is
       // reapable too (no-op when the peer exposes no process accessor).
@@ -211,7 +231,7 @@ export class BrowserService extends Service {
       if (pid !== undefined) {
         void recordOwnedBrowser(pid).catch(() => {})
       }
-      return { kind, browser: browser as unknown as PlaywrightBrowser, headless: this.headless, cwd, ...(pid !== undefined ? { pid } : {}) }
+      return { kind, browser: playwrightBrowser, headless: this.headless, cwd, ...(override === undefined ? {} : { override }), ...(pid !== undefined ? { pid } : {}) }
     }
 
     // attach + relay both speak Chrome CDP discovery; the relay impersonates it.
@@ -264,12 +284,30 @@ export class BrowserService extends Service {
     return this.relayEndpoint()
   }
 
+  /**
+   * Create one page on a browser entry. Spawned browsers get one explicit
+   * shared context (with the spoofed UA where available) so per-page CDP
+   * overrides take effect and tabs share the browser's profile; attach/relay
+   * keep Playwright's new-context-per-page behavior.
+   */
+  private async newPageFor(entry: BrowserEntry): Promise<PlaywrightPage> {
+    if (entry.kind.kind === 'launch' || entry.kind.kind === 'patch') {
+      entry.context ??= await entry.browser.newContext({
+        viewport: this.viewport,
+        ...(entry.override !== undefined ? { userAgent: entry.override.userAgent } : {}),
+      })
+      const page = await entry.context.newPage()
+      await preparePage(page, entry.override)
+      return page
+    }
+    return await entry.browser.newPage({ viewport: this.viewport })
+  }
+
   private async tab(name: string, kind: BrowserKind, cwd: string): Promise<TabEntry> {
     const existing = this.tabs.get(name)
     if (existing) return existing
     const entry = await this.connect(kind, cwd)
-    const page = await entry.browser.newPage({ viewport: this.viewport })
-    if (entry.kind.kind === 'launch' || entry.kind.kind === 'patch') await preparePage(page)
+    const page = await this.newPageFor(entry)
     const tab: TabEntry = { page, browserKey: this.browserKeyFor(kind, cwd), name }
     this.tabs.set(name, tab)
     return tab
@@ -346,8 +384,7 @@ export class BrowserService extends Service {
     // A fixed scratch cwd keeps one scraper browser (per kind) per service;
     // tool tabs never collide because the tool rows use real workspace cwds.
     const entry = await this.connect(kind, WEB_SCRAPE_CWD)
-    const context = entry.browser.contexts()[0] ?? await entry.browser.newContext()
-    const page = await context.newPage()
+    const page = await this.newPageFor(entry)
     const cancel = (): void => { void page.close().catch(() => undefined) }
     options?.signal?.addEventListener('abort', cancel, { once: true })
     try {
@@ -640,8 +677,12 @@ export { resolveRelayKind, DEFAULT_RELAY_URL } from './relay/kind.ts'
 export {
   DEFAULT_VIEWPORT,
   STEALTH_LAUNCH_ARGS,
+  browserUserAgentArg,
+  preparePage,
   stealthIgnoreDefaultArgs,
+  stealthLaunchArgs,
   resolveUserAgentOverride,
+  applyUserAgentToPage,
   applyUserAgentOverride,
   type UserAgentOverride,
 } from './stealth.ts'
